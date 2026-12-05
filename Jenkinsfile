@@ -1,0 +1,57 @@
+pipeline {
+  agent any
+  options { timestamps() }
+  environment {
+    IMAGE = 'taskapp'
+    TAG   = "${env.BUILD_NUMBER}"
+    NET   = 'devsecops'
+  }
+  stages {
+    stage('Build') {
+      steps { sh 'docker build -t $IMAGE:$TAG .' }
+    }
+    stage('Test') {
+      steps {
+        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+          sh 'docker run --rm $IMAGE:$TAG python -m pytest -q'
+        }
+      }
+    }
+    stage('SAST - Bandit') {
+      steps {
+        sh 'docker run --rm $IMAGE:$TAG bandit -r /app -x /app/tests,/app/conftest.py -f txt > bandit-report.txt || true'
+        sh 'cat bandit-report.txt'
+      }
+    }
+    stage('SCA - pip-audit') {
+      steps {
+        sh 'docker run --rm $IMAGE:$TAG pip-audit > pip-audit-report.txt 2>&1 || true'
+        sh 'cat pip-audit-report.txt'
+      }
+    }
+    stage('Deploy') {
+      steps {
+        sh '''
+          docker rm -f taskapp || true
+          docker run -d --name taskapp --network $NET -p 5000:5000 $IMAGE:$TAG
+          sleep 5
+          curl -s -o /dev/null -w "HTTP %{http_code}" http://taskapp:5000/
+        '''
+      }
+    }
+    stage('DAST - OWASP ZAP') {
+      steps {
+        sh '''
+          docker rm -f zap || true
+          docker create --name zap --network $NET ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://taskapp:5000/login -r zap-report.html -I
+          docker start -a zap || true
+          docker cp zap:/zap/wrk/zap-report.html ./zap-report.html || true
+          docker rm zap
+        '''
+      }
+    }
+  }
+  post {
+    always { archiveArtifacts artifacts: '*-report.*', allowEmptyArchive: true }
+  }
+}
