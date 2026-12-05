@@ -1,0 +1,6 @@
+.git
+__pycache__
+database.db
+*.txt
+*.html
+!requirements.txt
