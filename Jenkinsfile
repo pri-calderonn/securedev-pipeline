@@ -43,9 +43,12 @@ pipeline {
       steps {
         sh '''
           docker rm -f zap || true
-          docker create --name zap --network $NET ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://taskapp:5000/login -r zap-report.html -I
+          docker volume rm -f zap-wrk || true
+          docker volume create zap-wrk
+          docker run --rm -u root -v zap-wrk:/zap/wrk --entrypoint chmod ghcr.io/zaproxy/zaproxy:stable 777 /zap/wrk
+          docker create --name zap --network $NET -v zap-wrk:/zap/wrk ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://taskapp:5000/login -r zap-report.html -I
           docker start -a zap || true
-          docker cp zap:/zap/wrk/zap-report.html ./zap-report.html || true
+          docker cp zap:/zap/wrk/zap-report.html ./zap-report.html
           docker rm zap
         '''
       }
