@@ -50,7 +50,7 @@ def set_security_headers(resp):
     resp.headers['X-Content-Type-Options'] = 'nosniff'
     resp.headers['X-Frame-Options'] = 'DENY'
     resp.headers['Content-Security-Policy'] = (
-        "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
+        "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
     resp.headers['Referrer-Policy'] = 'no-referrer'
     resp.headers['Permissions-Policy'] = (
         'geolocation=(), camera=(), microphone=()')
