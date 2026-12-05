@@ -1,39 +1,34 @@
+import os
 import sqlite3
-import hashlib
 
-# Conexión a la base de datos (se creará automáticamente si no existe)
+from werkzeug.security import generate_password_hash
+
+# V10: las contraseñas iniciales vienen del entorno, no del código
+ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD', 'Cambiar-Esto-123!')
+USER_PASSWORD = os.environ.get('USER_PASSWORD', 'Cambiar-Esto-456!')
+
 conn = sqlite3.connect('database.db')
-
-# Crear un cursor
 c = conn.cursor()
 
-# Crear la tabla de usuarios
 c.execute('''
-    CREATE TABLE users (
+    CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT NOT NULL,
+        username TEXT NOT NULL UNIQUE,
         password TEXT NOT NULL,
         role TEXT NOT NULL
     )
 ''')
 
-# Función para hash de contraseñas
+# V2: hash con sal (werkzeug), distinto en cada ejecución
+for username, pwd, role in (('admin', ADMIN_PASSWORD, 'admin'),
+                            ('user', USER_PASSWORD, 'user')):
+    c.execute(
+        'INSERT OR IGNORE INTO users (username, password, role) '
+        'VALUES (?, ?, ?)',
+        (username, generate_password_hash(pwd), role))
 
-
-def hash_password(password):
-    return hashlib.sha256(password.encode()).hexdigest()
-
-
-# Insertar usuarios de prueba (las contraseñas están en SHA256 de 'password')
 c.execute('''
-    INSERT INTO users (username, password, role) VALUES
-    ('admin', ?, 'admin'),
-    ('user', ?, 'user')
-''', (hash_password('password'), hash_password('password')))
-
-# Crear la tabla de tareas
-c.execute('''
-    CREATE TABLE tasks (
+    CREATE TABLE IF NOT EXISTS tasks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
         task TEXT NOT NULL,
@@ -41,7 +36,6 @@ c.execute('''
     )
 ''')
 
-# Guardar los cambios y cerrar la conexión
 conn.commit()
 conn.close()
 

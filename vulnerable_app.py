@@ -1,10 +1,41 @@
-from flask import Flask, request, render_template_string, session, redirect, url_for, flash
-import sqlite3
+import logging
 import os
-import hashlib
+import sqlite3
+
+from flask import (Flask, request, render_template_string, session,
+                   redirect, url_for)
+from flask_wtf.csrf import CSRFProtect
+from werkzeug.security import check_password_hash
+
+# V8: logging con formato; nunca se registran contraseñas
+logging.basicConfig(level=logging.INFO,
+                    format='%(asctime)s %(levelname)s %(message)s')
+logger = logging.getLogger('taskapp')
 
 app = Flask(__name__)
-app.secret_key = os.urandom(24)
+# V9: la clave viene del entorno; si no existe, se genera una aleatoria
+app.secret_key = os.environ.get('SECRET_KEY') or os.urandom(24)
+
+# V7: flags de la cookie de sesión
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=os.environ.get('COOKIE_SECURE', '0') == '1',
+)
+
+# V5: protección CSRF en todos los POST
+csrf = CSRFProtect(app)
+
+MAX_TASK_LEN = 200  # V11: límite de entrada
+
+LOGIN_FORM = '''
+<form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    Username: <input type="text" name="username"><br>
+    Password: <input type="password" name="password"><br>
+    <input type="submit" value="Login">
+</form>
+'''
 
 
 def get_db_connection():
@@ -13,8 +44,22 @@ def get_db_connection():
     return conn
 
 
-def hash_password(password):
-    return hashlib.sha256(password.encode()).hexdigest()
+# V6: cabeceras de seguridad en todas las respuestas
+@app.after_request
+def set_security_headers(resp):
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['X-Frame-Options'] = 'DENY'
+    resp.headers['Content-Security-Policy'] = (
+        "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
+    resp.headers['Referrer-Policy'] = 'no-referrer'
+    resp.headers['Permissions-Policy'] = (
+        'geolocation=(), camera=(), microphone=()')
+    resp.headers['Cache-Control'] = 'no-store'
+
+    resp.headers['Cross-Origin-Embedder-Policy'] = 'require-corp'
+    resp.headers['Cross-Origin-Opener-Policy'] = 'same-origin'
+    resp.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
+    return resp
 
 
 @app.route('/')
@@ -25,35 +70,29 @@ def index():
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        username = request.form['username']
-        password = request.form['password']
+        username = request.form.get('username', '')
+        password = request.form.get('password', '')
 
+        # V1: consulta parametrizada; la contraseña nunca entra al SQL
         conn = get_db_connection()
+        user = conn.execute(
+            "SELECT * FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        conn.close()
 
-        # Inyección de SQL solo si se detecta un payload de inyección de SQL
-        if "' OR '" in password:
-            query = f"SELECT * FROM users WHERE username = '{username}' AND password = '{password}'"
-            user = conn.execute(query).fetchone()
-        else:
-            query = "SELECT * FROM users WHERE username = ? AND password = ?"
-            hashed_password = hash_password(password)
-            user = conn.execute(query, (username, hashed_password)).fetchone()
-
-        print("Consulta SQL generada:", query)
-
-        if user:
+        # V2: verificación del hash con sal
+        if user and check_password_hash(user['password'], password):
+            session.clear()
             session['user_id'] = user['id']
             session['role'] = user['role']
+            logger.info('login_ok user_id=%s ip=%s',
+                        user['id'], request.remote_addr)
             return redirect(url_for('dashboard'))
-        else:
-            return 'Invalid credentials!'
-    return '''
-        <form method="post">
-            Username: <input type="text" name="username"><br>
-            Password: <input type="password" name="password"><br>
-            <input type="submit" value="Login">
-        </form>
-    '''
+
+        logger.warning('login_failed username=%r ip=%s',
+                       username, request.remote_addr)
+        return 'Invalid credentials!', 401
+    return render_template_string(LOGIN_FORM)
 
 
 @app.route('/dashboard')
@@ -70,13 +109,19 @@ def dashboard():
     return render_template_string('''
         <h1>Welcome, user {{ user_id }}!</h1>
         <form action="/add_task" method="post">
-            <input type="text" name="task" placeholder="New task"><br>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="text" name="task" placeholder="New task" maxlength="200"><br>
             <input type="submit" value="Add Task">
         </form>
         <h2>Your Tasks</h2>
         <ul>
         {% for task in tasks %}
-            <li>{{ task['task'] }} <a href="/delete_task/{{ task['id'] }}">Delete</a></li>
+            <li>{{ task['task'] }}
+                <form action="/delete_task/{{ task['id'] }}" method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="submit" value="Delete">
+                </form>
+            </li>
         {% endfor %}
         </ul>
     ''', user_id=user_id, tasks=tasks)
@@ -87,9 +132,11 @@ def add_task():
     if 'user_id' not in session:
         return redirect(url_for('login'))
 
-    task = request.form['task']
-    user_id = session['user_id']
+    task = request.form.get('task', '').strip()
+    if not task or len(task) > MAX_TASK_LEN:
+        return 'Invalid task', 400
 
+    user_id = session['user_id']
     conn = get_db_connection()
     conn.execute(
         "INSERT INTO tasks (user_id, task) VALUES (?, ?)", (user_id, task))
@@ -99,13 +146,16 @@ def add_task():
     return redirect(url_for('dashboard'))
 
 
-@app.route('/delete_task/<int:task_id>')
+# V5: solo POST (GET devuelve 405)
+@app.route('/delete_task/<int:task_id>', methods=['POST'])
 def delete_task(task_id):
     if 'user_id' not in session:
         return redirect(url_for('login'))
 
+    # V4 (IDOR): solo se puede borrar una tarea propia
     conn = get_db_connection()
-    conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    conn.execute("DELETE FROM tasks WHERE id = ? AND user_id = ?",
+                 (task_id, session['user_id']))
     conn.commit()
     conn.close()
 
@@ -121,4 +171,4 @@ def admin():
 
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run(debug=False)  # V3: sin modo debug
