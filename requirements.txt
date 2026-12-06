@@ -27,6 +27,8 @@ pip_api==0.0.35
 pip_audit==2.10.1
 platformdirs==4.14.9
 pluggy==1.7.0
+prometheus_client==0.26.0
+prometheus_flask_exporter==0.23.2
 py-serializable==2.2.0
 Pygments==2.21.0
 pyparsing==3.3.3

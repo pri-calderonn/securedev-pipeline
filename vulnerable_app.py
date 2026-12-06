@@ -6,6 +6,8 @@ from flask import (Flask, request, render_template_string, session,
                    redirect, url_for)
 from flask_wtf.csrf import CSRFProtect
 from werkzeug.security import check_password_hash
+from prometheus_client import Counter
+from prometheus_flask_exporter import PrometheusMetrics
 
 # V8: logging con formato; nunca se registran contraseñas
 logging.basicConfig(level=logging.INFO,
@@ -25,6 +27,11 @@ app.config.update(
 
 # V5: protección CSRF en todos los POST
 csrf = CSRFProtect(app)
+
+# Metricas para Prometheus (endpoint /metrics)
+metrics = PrometheusMetrics(app)
+LOGIN_OK = Counter('login_ok_total', 'Logins exitosos')
+LOGIN_FAILED = Counter('login_failed_total', 'Intentos de login fallidos')
 
 MAX_TASK_LEN = 200  # V11: límite de entrada
 
@@ -85,12 +92,14 @@ def login():
             session.clear()
             session['user_id'] = user['id']
             session['role'] = user['role']
+            LOGIN_OK.inc()
             logger.info('login_ok user_id=%s ip=%s',
                         user['id'], request.remote_addr)
             return redirect(url_for('dashboard'))
 
         logger.warning('login_failed username=%r ip=%s',
                        username, request.remote_addr)
+        LOGIN_FAILED.inc()
         return 'Invalid credentials!', 401
     return render_template_string(LOGIN_FORM)
 
