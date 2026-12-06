@@ -25,8 +25,16 @@ pipeline {
     }
     stage('SCA - pip-audit') {
       steps {
-        sh 'docker run --rm $IMAGE:$TAG pip-audit > pip-audit-report.txt 2>&1 || true'
-        sh 'cat pip-audit-report.txt'
+        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+          sh '''
+            set +e
+            docker run --rm $IMAGE:$TAG pip-audit > pip-audit-report.txt 2>&1
+            RC=$?
+            cat pip-audit-report.txt
+            exit $RC
+          '''
+        }
+        echo 'SCA: reporte archivado'
       }
     }
     stage('Deploy') {
